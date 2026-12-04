@@ -15,6 +15,13 @@ class BaseModuleService:
     ACTION_RULES: dict[str, str] = {}
     NEGATIVE_ACTIONS: list[str] = []
     ACTION_HOLD = None
+    # 新模块可声明对外查询的固定字段顺序；为空时维持记录原样（老模块口径不变）。
+    ORDERED_FIELDS: list[str] = []
+
+    def _project(self, row: dict[str, Any]) -> dict[str, Any]:
+        if not self.ORDERED_FIELDS:
+            return row
+        return {field: row[field] for field in self.ORDERED_FIELDS if field in row}
 
     def list_entries(
         self,
@@ -39,7 +46,8 @@ class BaseModuleService:
             rows = [row for row in rows if row.get("status") == status]
         total = len(rows)
         start = (page - 1) * size
-        return rows[start:start + size], total
+        page_rows = rows[start:start + size]
+        return [self._project(row) for row in page_rows], total
 
     def get_entry(self, entry_id: int) -> dict[str, Any] | None:
         return store.find(self.MODULE, entry_id)

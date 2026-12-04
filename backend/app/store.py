@@ -59,6 +59,12 @@ class Store:
         active = self.active.get()
         if active:
             db, current, records = active
+            # 多模块事务（edit_many）下 records 是 {module: 快照} 字典，
+            # 单模块事务（edit）下仍是当前模块的列表。
+            if isinstance(records, dict):
+                if module in records:
+                    return records[module]
+                return self.read(db, module)
             return records if module == current else self.read(db, module)
         with closing(self.connect()) as db:
             return self.read(db, module)
@@ -69,6 +75,46 @@ class Store:
     def find_by_field(self, module, field, value):
         """跨模块查询：按字段值匹配记录"""
         return [row for row in self.rows(module) if str(row.get(field, "")) == str(value)]
+
+    # ── 隐患点设备归属的共用读取口径 ─────────────────────────────
+    # 关联链、隐患点汇总、设备归属核验条统一走下面两个方法，
+    # 不改变既有筛选条件与记录顺序，只是把分散的读法收拢到一处。
+    def devices_of_hazard(self, hazard_point_id: str) -> list[dict]:
+        """按既有口径返回归属某隐患点的监测设备，保持存储顺序。"""
+        return self.find_by_field("monitor_device", "关联隐患点", hazard_point_id)
+
+    def find_device(self, device_code: str) -> dict | None:
+        """按设备编号找到唯一仪器档案，找不到返回 None。"""
+        return next(
+            (row for row in self.rows("monitor_device")
+             if str(row.get("设备编号", "")) == str(device_code)),
+            None,
+        )
+
+    @contextmanager
+    def edit_many(self, modules):
+        """多模块写入事务：一次行政转点会同时改设备、转点单和办领单。
+
+        与单模块 :meth:`edit` 一样在一个 SQLite 事务里完成，
+        提交时把所有被改过的模块快照一并写回。
+        """
+        ordered = list(dict.fromkeys(modules))
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            snapshots = {module: self.read(db, module) for module in ordered}
+            # 第三项存整个快照字典，rows() 据此在事务内定位各模块的可变副本。
+            token = self.active.set((db, ordered[0], snapshots))
+            try:
+                yield snapshots
+                db.executemany(
+                    "UPDATE modules SET records=? WHERE name=?",
+                    [
+                        (json.dumps(records, ensure_ascii=False), module)
+                        for module, records in snapshots.items()
+                    ],
+                )
+            finally:
+                self.active.reset(token)
 
     def cross_module_chain(self, hazard_point_id: str) -> dict:
         """围绕一个隐患点，聚合所有相关模块的数据链路。
@@ -114,7 +160,11 @@ class Store:
         }
         chain = {}
         for module_key, fk_field in foreign_key_fields.items():
-            items = self.find_by_field(module_key, fk_field, hazard_point_id)
+            # 监测设备统一走设备归属共用读取口径，其余模块维持原匹配方式。
+            if module_key == "monitor_device":
+                items = self.devices_of_hazard(hazard_point_id)
+            else:
+                items = self.find_by_field(module_key, fk_field, hazard_point_id)
             if items:
                 chain[module_key] = items
         # Fund allocate is linked through engineering_treat → hazard_point

@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
 from app.services import service_for
+from app.services.device_ownership import device_ownership_service
 from app.store import store
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
@@ -53,7 +54,6 @@ def risk_dashboard() -> dict[str, Any]:
 def hazard_points_summary() -> dict[str, Any]:
     """隐患点全局汇总：列出所有隐患点及其关联模块统计。"""
     all_hp = store.rows("hazard_point")
-    all_devices = store.rows("monitor_device")
     all_warnings = store.rows("early_warning")
     all_displacement = store.rows("displacement_data")
     all_relocate = store.rows("relocate_record")
@@ -61,7 +61,8 @@ def hazard_points_summary() -> dict[str, Any]:
     summary = []
     for hp in all_hp:
         hp_id = hp.get("隐患点编号", "")
-        device_count = sum(1 for d in all_devices if d.get("关联隐患点") == hp_id)
+        # 设备归属统一走共用读取口径（关联链、核验条同口径），排序与字段不变。
+        device_count = device_ownership_service.count_for_hazard(hp_id)
         disp_count = sum(1 for d in all_displacement if d.get("关联隐患点") == hp_id)
         warning_count = sum(1 for w in all_warnings if w.get("隐患点") == hp_id)
         active_warnings = [
@@ -95,7 +96,6 @@ def device_to_warning_chain() -> dict[str, Any]:
     """设备 → 位移 → 预警的数据链路聚合。"""
     all_warnings = store.rows("early_warning")
     all_displacement = store.rows("displacement_data")
-    all_devices = store.rows("monitor_device")
 
     chains = []
     for w in all_warnings:
@@ -113,7 +113,8 @@ def device_to_warning_chain() -> dict[str, Any]:
             if disp:
                 chain_item["trigger_data"] = disp
                 device_code = disp.get("关联设备", "")
-                device = next((d for d in all_devices if d.get("设备编号") == device_code), None)
+                # 设备档案按共用口径定位，链路其余环节维持原匹配方式。
+                device = device_ownership_service.find_device(device_code)
                 if device:
                     chain_item["device"] = device
         elif source == "rainfall_record" and data_id:
@@ -292,4 +293,4 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
     entry, message = service.run_action(entry_id, payload.action.strip())
-    return ActionResult(ok is not None, message=message, entry=entry)
+    return ActionResult(ok=entry is not None, message=message, entry=entry)

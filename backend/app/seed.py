@@ -527,4 +527,8 @@ SEED_ROWS: dict[str, list[dict[str, Any]]] = {
             "备注说明": "沉降加快需加密监测频率，已上报"
         },
     ],
+    # 行政转点单与设备办领单为转点业务新增模块，初始为空；
+    # MD-518（HP-69133 → HP-69135）的演示场景由设备转点接口幂等播种。
+    "hazard_transfer": [],
+    "device_handover": [],
 }
